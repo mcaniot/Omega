@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'skills/progress-page/scripts/make_page.py'
+OPTIMIZE = Path(os.environ.get('OMEGA_OPTIMIZE_BINARY', ROOT / 'rust/target/release/optimize'))
 
 
 def render(tmp_path, state, *args):
@@ -443,6 +444,26 @@ def test_closed_task_finishes_and_forgotten_closure_is_flagged(tmp_path):
     assert 'À clôturer' in hub and hub.index('Oubli') < hub.index('id="done"')
 
 
+def test_closed_task_with_a_stale_question_shows_finished(tmp_path):
+    """A question left in state.json must not keep a closed task waiting; an active one still waits."""
+    for d in ('active', 'completed'):
+        (tmp_path / 'tasks' / d).mkdir(parents=True)
+    (tmp_path / 'tasks/completed/closed.md').write_text('# closed\n## State\nStatus: done\n')
+    (tmp_path / 'tasks/active/open.md').write_text('# open\n## State\nStatus: en cours\n')
+    make(tmp_path, 'a', {'title': 'Close', 'task': 'closed', 'ask': 'Ancienne question ?',
+                         'steps': [{'step': 'a', 'status': 'en cours'}]})
+    make(tmp_path, 'b', {'title': 'Ouverte', 'task': 'open', 'ask': 'Vraie question ?',
+                         'steps': [{'step': 'a', 'status': 'en cours'}]})
+    for name in ('a', 'b'):  # register both pages, then regenerate everything
+        assert script(tmp_path, str(tmp_path / name / 'state.json')).returncode == 0
+    assert script(tmp_path, '--all').returncode == 0
+    hub = (tmp_path / 'hub/index.html').read_text()
+    assert re.search(r'<article class="task r3"[^>]*>.*?Close', hub, re.S)
+    assert re.search(r'<article class="task r0"[^>]*>.*?Ouverte', hub, re.S)
+    assert '1 mission attend ta décision.' in hub
+    assert 'Terminée' in (tmp_path / 'a/index.html').read_text()
+
+
 def test_old_finished_and_long_missing_pages_leave_the_hub(tmp_path):
     old = make(tmp_path, 'old', {'title': 'Vieille', 'steps': [{'step': 'a', 'status': 'fait'}]}, age=8 * 86400)
     recent = make(tmp_path, 'new', {'title': 'Récente', 'steps': [{'step': 'a', 'status': 'fait'}]}, age=86400)
@@ -554,3 +575,106 @@ def test_section_table_renders_and_section_flag_replaces_by_title(tmp_path):
     bad = {'title': 'T', 'steps': [], 'sections': [{'title': 'R', 'table': {'columns': ['a'], 'rows': [[]]}}]}
     result = render(tmp_path, bad)
     assert result.returncode == 1 and 'sections' in result.stderr
+
+
+TASK = """# cap
+## Contract
+Deliverable: a grasp policy. Constraints: simulation only. Acceptance criteria: 90 % on the grid.
+
+## State
+Status: en cours
+Last verified: smoke 12/24 (evidence: `tasks/evidence/run-1`)
+Next action: {next}
+Blocker: none
+
+## Plan
+- [x] collect
+- [{mark}] {step}
+
+## Decisions
+- 01/12 keep ACT (evidence: `tasks/evidence/run-1`)
+{decision}"""
+
+
+def test_task_file_is_the_single_source_of_page_hub_and_resume(tmp_path):
+    """Changing course edits only the task file; page, hub and Ω-resume all follow it, nothing stale stays."""
+    tasks = tmp_path / '.agents/tasks/active'
+    tasks.mkdir(parents=True)
+    env = {**env_for(tmp_path), 'PROGRESS_TASKS': str(tasks), 'HOME': str(tmp_path)}
+    state = make(tmp_path, 'suivi', {'title': 'Cap', 'task': 'cap', 'steps': []})
+    task = tasks / 'cap.md'
+
+    def refresh():
+        subprocess.run([sys.executable, str(SCRIPT), state], env=env, check=True, capture_output=True)
+        resume = json.loads(subprocess.run([str(OPTIMIZE), 'resume', 'cap'], env=env, check=True,
+                                           capture_output=True, text=True).stdout)
+        return ((tmp_path / 'suivi/index.html').read_text(), (tmp_path / 'hub/index.html').read_text(), resume)
+
+    task.write_text(TASK.format(next='train ACT on 200 demos', mark='~', step='train ACT', decision=''))
+    page, hub, resume = refresh()
+    assert 'train ACT on 200 demos' in page and 'train ACT on 200 demos' in hub
+    assert resume['current']['next_action'] == 'train ACT on 200 demos' and 'blocker' not in resume['current']
+    before = (tmp_path / 'suivi/state.json').read_text()
+
+    task.write_text(TASK.format(next='collect 50 contact demos', mark=' ', step='switch to contact demos',
+                                decision='- 06/12 ACT plateaus at 81 %: switch to contact demos '
+                                         '(evidence: `tasks/evidence/run-2`)'))
+    page, hub, resume = refresh()
+    new = 'switch to contact demos (evidence: <code>tasks/evidence/run-2</code>)'
+    assert new in page and new in hub and 'collect 50 contact demos' in page and 'collect 50 contact demos' in hub
+    assert 'train ACT on 200 demos' not in page + hub and 'train ACT</span>' not in page
+    assert resume['current']['next_action'] == 'collect 50 contact demos'
+    assert resume['decisions'][-1].endswith('(evidence: `tasks/evidence/run-2`)')
+    assert (tmp_path / 'suivi/state.json').read_text() == before  # the page keeps no copy of the state
+    refused = subprocess.run([sys.executable, str(SCRIPT), state, '--step', '2=fait'], env=env, capture_output=True,
+                             text=True, check=False)
+    assert refused.returncode == 1 and 'cap.md' in refused.stderr
+
+    task.write_text(task.read_text().replace('Blocker: none', 'Blocker: GPU taken by another run'))
+    page, hub, resume = refresh()
+    assert '<article class="task r1"' in hub and 'GPU taken by another run' in page
+    assert resume['current']['blocker'] == 'GPU taken by another run'
+
+
+def test_legacy_task_file_stays_readable(tmp_path):
+    tasks = tmp_path / '.agents/tasks/active'
+    tasks.mkdir(parents=True)
+    legacy = '# old\n\nObjective: x.\nState: planning. Next action: ask the user.\nProgress page: suivi/state.json\n'
+    (tasks / 'old.md').write_text(legacy)
+    env = {**env_for(tmp_path), 'PROGRESS_TASKS': str(tasks), 'HOME': str(tmp_path)}
+    state = make(tmp_path, 'suivi', {'title': 'Old', 'task': 'old', 'steps': [{'step': 'a', 'status': 'en cours'}]})
+    subprocess.run([sys.executable, str(SCRIPT), state, '--step', '1=fait'], env=env, check=True, capture_output=True)
+    page = (tmp_path / 'suivi/index.html').read_text()
+    assert 'État de la tâche' not in page and '1/1' in page  # no state guessed from the history
+    resume = json.loads(subprocess.run([str(OPTIMIZE), 'resume', 'old'], env=env, check=True,
+                                       capture_output=True, text=True).stdout)
+    assert resume['content'] == legacy and not resume['truncated']
+    assert resume['current'] == {} and resume['decisions'] == []
+
+
+def blocker_case(tmp_path, text):
+    tasks = tmp_path / '.agents/tasks/active'
+    tasks.mkdir(parents=True)
+    (tasks / 'swarm.md').write_text(text)
+    env = {**env_for(tmp_path), 'PROGRESS_TASKS': str(tasks), 'HOME': str(tmp_path)}
+    state = make(tmp_path, 'suivi', {'title': 'Essaim', 'task': 'swarm', 'steps': [{'step': 'a', 'status': 'en cours'}]})
+    subprocess.run([sys.executable, str(SCRIPT), state], env=env, check=True, capture_output=True)
+    resume = json.loads(subprocess.run([str(OPTIMIZE), 'resume', 'swarm'], env=env, check=True,
+                                       capture_output=True, text=True).stdout)
+    return (tmp_path / 'hub/index.html').read_text(), resume
+
+
+def test_old_blocker_outside_the_state_section_does_not_block(tmp_path):
+    hub, resume = blocker_case(tmp_path, '# swarm\n## Log\n- BLOCKER: GPU in fault state\nState: waiting\n'
+                                         '### State 2026-11-23\n- GPU fixed by user reboot.\n'
+                                         '## State\nStatus: en cours\nNext action: run E3\n'
+                                         '## Notes\nBlocker: stale again\nNext action: stale\n')
+    assert '<article class="task r2"' in hub and 'GPU in fault state' not in hub and 'stale again' not in hub
+    assert 'Prochaine action : run E3' in hub and 'Prochaine action : stale' not in hub
+    assert resume['current'] == {'status': 'en cours', 'next_action': 'run E3'}
+
+
+def test_real_blocker_in_the_etat_section_blocks(tmp_path):
+    hub, resume = blocker_case(tmp_path, '# swarm\n## État\nStatut: en pause\n### Détail\nBlocage: GPU pris par Cleo\n')
+    assert '<article class="task r1"' in hub and 'Blocage : GPU pris par Cleo' in hub
+    assert resume['current'] == {'status': 'en pause', 'blocker': 'GPU pris par Cleo'}

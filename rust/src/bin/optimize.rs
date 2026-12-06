@@ -600,6 +600,48 @@ fn is_task_slug(slug: &str) -> bool {
         && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Current state and latest decisions of a task file, read as the progress page reads them
+/// (skills/progress-page/scripts/make_page.py `task_state`): a `Key: value` line, optionally a bullet or
+/// bold, inside the "## State" / "## État" section (up to the next level-1 or level-2 heading), the last one
+/// wins; without that section the history gives no current state. Bullets under a "Decisions" heading.
+/// Each value is cut to 400 characters.
+fn task_state(text: &str) -> Value {
+    let cut = |s: &str| s.chars().take(400).collect::<String>();
+    let (mut fields, mut decisions, mut section) = (serde_json::Map::new(), Vec::new(), String::new());
+    let mut in_state = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            section = trimmed.trim_start_matches('#').trim().to_lowercase();
+            if trimmed.len() - trimmed.trim_start_matches('#').len() <= 2 {
+                in_state = section == "state" || section == "état";
+            }
+            continue;
+        }
+        let item = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).map(str::trim);
+        if let Some(item) = item.filter(|_| section.starts_with("decision") || section.starts_with("décision")) {
+            decisions.push(cut(item));
+        }
+        if !in_state { continue; }
+        let Some((key, value)) = item.unwrap_or(trimmed).split_once(':') else { continue };
+        let name = match key.trim().trim_matches('*').trim().to_lowercase().as_str() {
+            "status" | "statut" | "state" | "état" => "status",
+            "last verified" | "dernier résultat vérifié" => "last_verified",
+            "next action" | "prochaine action" => "next_action",
+            "blocker" | "blockers" | "blocage" => "blocker",
+            _ => continue,
+        };
+        fields.insert(name.into(), json!(cut(value.trim().trim_start_matches('*').trim())));
+    }
+    let none = ["", "none", "aucun", "aucune", "-", "—", "n/a", "néant"];
+    if fields.get("blocker").and_then(Value::as_str)
+        .is_some_and(|b| none.contains(&b.trim_end_matches('.').to_lowercase().as_str())) {
+        fields.remove("blocker");
+    }
+    let skip = decisions.len().saturating_sub(3);
+    json!({"current": fields, "decisions": decisions.split_off(skip)})
+}
+
 /// Task-only entry point: never opens transcripts, evidence logs or task-supplied paths.
 fn resume(args: Vec<String>) -> Result<(), String> {
     if args.len() > 1 { return Err("usage: omega resume [TASK]".into()); }
@@ -661,12 +703,15 @@ fn resume(args: Vec<String>) -> Result<(), String> {
             return Err("Task must be a regular file".into());
         }
         let mut bytes = Vec::new();
-        (&mut file).take(6001).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        (&mut file).take(1 << 20).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        // Parsed from the whole file (up to 1 MiB) so a truncated content still gives the current state.
+        let parsed = task_state(&String::from_utf8_lossy(&bytes));
         let mut truncated = bytes.len() > 6000;
         bytes.truncate(6000);
         loop {
             let result = json!({"task": path, "state": state,
                 "content": String::from_utf8_lossy(&bytes), "truncated": truncated,
+                "current": parsed["current"], "decisions": parsed["decisions"],
                 "next": "Check current Git and task evidence; do not infer completion from state alone. Read transcripts only for a specific remaining gap."}).to_string();
             if result.len() <= 7600 {
                 println!("{result}");

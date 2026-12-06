@@ -8,6 +8,12 @@ release is the annotated Git tag `vX.Y.Z` (see [Release](docs/development.md#rel
 
 ### Added
 
+- The task file is the single source of a mission's state: `## Contract`, `## State` (`Status:`,
+  `Last verified:`, `Next action:`, `Blocker:`), optional `## Plan` checkboxes and `## Decisions`.
+  `Ω-resume` returns them as `current` and `decisions`; the progress page and the hub show them
+  read-only, the `## Plan` replaces the page steps (`--step`/`--add-step` refused) and a blocker
+  ranks the mission blocked. State lines are read only inside `## State` / `## État`: an older task
+  without it keeps its text, its page steps and its ranking. The handoff log of the next action is gone.
 - End-to-end benchmark with Mistral Vibe (2026-11-23, [Benchmark](docs/benchmark.md#claude-code-and-mistral-vibe)):
   9 tasks per headless session, Claude Code and Vibe with and without omega, all solved. Claude Code:
   −26 % turns, −16 % wall time, +13 % cost. Vibe (Mistral Medium 3.5): +6 % turns, −23 % uncached

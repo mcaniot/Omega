@@ -71,6 +71,10 @@ Targets evidence older than `--days` (default 14) that no active or completed ta
 'Ω-resume'        # the 20 most recently modified tasks (ties: state, then name)
 ```
 
+With TASK, `current` holds the `Status:`, `Last verified:`, `Next action:` and `Blocker:` lines
+(the last of each) of the task's `## State` (or `## État`) section, empty for an older task without it, and `decisions` its latest three `## Decisions` bullets, read from the
+whole file as the progress page reads them, so they survive a truncated `content`.
+
 Never opens transcripts or logs. After resuming, check current Git and the referenced evidence
 before opening a transcript for a specific missing detail. A task's location alone does not prove
 it is complete.

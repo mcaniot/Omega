@@ -147,6 +147,18 @@ class OptimizeTest(unittest.TestCase):
         self.assertLessEqual(len(done.stdout.encode()), 8000)
         self.assertTrue(json.loads(done.stdout)['truncated'])
 
+    def test_resume_current_survives_truncated_content(self):
+        tasks = self.home / '.agents/tasks/active'
+        tasks.mkdir(parents=True)
+        filler = ''.join(f'- note {i}: {"x" * 60}\n' for i in range(200))
+        (tasks / 'long.md').write_text('# long\nNext action: outside the section\n## State\nStatus: en cours\n'
+                                       'Next action: stale\n' + filler + 'Next action: rerun the eval grid\n'
+                                       '## Notes\nNext action: after the section\n')
+        result = json.loads(self.run_command('resume', 'long').stdout)
+        self.assertTrue(result['truncated'])
+        self.assertNotIn('rerun the eval grid', result['content'])
+        self.assertEqual(result['current'], {'status': 'en cours', 'next_action': 'rerun the eval grid'})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

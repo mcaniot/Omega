@@ -21,12 +21,18 @@ session clears the question (--answered); without it, any update except --task/-
 one hub, $PROGRESS_HUB/index.html (default ~/.agents/progress), which lists every tracked page in a
 single tab: tasks waiting for the user first, then blocked, active and finished ones.
 
+The linked task file is the single source of the mission's state, shown read-only on the page and the
+hub: `Status:`, `Last verified:`, `Next action:`, `Blocker:` lines of its `## State` (or `## État`)
+section, bullets under `## Decisions`
+and, when present, the `## Plan` checkboxes (`[x]` fait, `[~]` en cours, `[!]` bloqué, `[ ]` à faire),
+which replace the page steps (--step and --add-step are then refused).
+
 The page opens from file:// without a server; its labels are French. State keys (all text is plain;
 `x` renders as code):
   title, subtitle?, summary?, warning?, ask? (text or list: a question waiting for the user),
   ask_session? (session that asked; set by --ask),
   task? (basename of ~/.agents/tasks/active/<task>.md), agent? (session currently in charge),
-  steps: [{step, status: fait|en cours|à faire|bloqué, note?, date?}],
+  steps: [{step, status: fait|en cours|à faire|bloqué, note?, date?}]  ([] when the task file has a plan),
   figures: [{file, title, note?, full?, date?}]  (relative to the state directory, oldest first;
                                                   .mp4/.webm → video; full: link to the full render),
   log?: [{date, text}]                           (oldest first; older than the 5 most recent fold away),
@@ -502,7 +508,21 @@ def log_items(entries):
     return ''.join(f'<li><span class="d">{short_date(e["date"])}</span>{text(e["text"])}</li>' for e in entries)
 
 
+def task_card(task):
+    """The task file's current state and latest decisions, as written there."""
+    rows = ''.join(f'<li><b>{label}</b> {text(task[key])}</li>' for key, label in
+                   (('status', 'Statut :'), ('verified', 'Dernier résultat vérifié :'), ('next', 'Prochaine action :'))
+                   if task.get(key))
+    blocker = (f'<p class="reserve warn">{icon("warn")}<span><b>Blocage.</b> {text(task["blocker"])}</span></p>'
+               if task.get('blocker') else '')
+    decisions = ''.join(f'<li>{text(d)}</li>' for d in task['decisions'][-LOG_SHOWN:])
+    return ('<section id="etat" class="card"><h2>État de la tâche<small>lu dans '
+            f'<code>{text(task["path"])}</code></small></h2>' + (f'<ul class="list">{rows}</ul>' if rows else '')
+            + blocker + (f'<h3>Décisions</h3><ul class="list">{decisions}</ul>' if decisions else '') + '</section>')
+
+
 def render(state, root, refresh, mtime):
+    state = view(state)
     steps = state['steps']
     rows = ''
     for i, s in enumerate(steps, 1):
@@ -527,6 +547,10 @@ def render(state, root, refresh, mtime):
     if asks(state):
         parts.append(f'<div class="banner">{icon("ask")}<p><b>À toi.</b> {ask_text(state)}</p></div>')
     main, toc = [], []
+    task = state['_task']
+    if task and (task['decisions'] or any(task.get(k) for k in ('status', 'verified', 'next', 'blocker'))):
+        main.append(task_card(task))
+        toc.append(('etat', 'État'))
     if state.get('summary') or state.get('warning'):
         summary = f'<p class="prose">{text(state["summary"])}</p>' if state.get('summary') else ''
         warning = (f'<p class="reserve warn">{icon("warn")}<span><b>Réserve.</b> {text(state["warning"])}</span></p>'
@@ -580,29 +604,88 @@ def all_done(steps):
 
 
 def rank(state):
-    """0 waits for the user, 1 blocked, 2 active, 3 finished."""
+    """0 waits for the user, 1 blocked, 2 active, 3 finished (state as shown by view())."""
     steps = state['steps']
     if asks(state):
         return 0
-    if any(s['status'] == 'bloqué' for s in steps):
+    if any(s['status'] == 'bloqué' for s in steps) or (state.get('_task') or {}).get('blocker'):
         return 1
     # Closing the task (active/ → completed/) is what finishes a mission, whatever its steps say.
-    if task_file(state, 'completed'):
+    if task_file(state, 'completed') is not None:
         return 3
     # A finished page whose task file is still active was resumed: in progress until new steps say otherwise.
     return 3 if all_done(steps) and not task_active(state) else 2
 
 
 def task_file(state, folder):
-    """True when ~/.agents/tasks/<folder>/<task>.md exists ($PROGRESS_TASKS is the active folder)."""
+    """The path of ~/.agents/tasks/<folder>/<task>.md when it exists ($PROGRESS_TASKS is the active folder)."""
     active = pathlib.Path(os.environ.get('PROGRESS_TASKS') or pathlib.Path.home() / '.agents/tasks/active')
     task = state.get('task')
     base = active if folder == 'active' else active.parent / folder
-    return isinstance(task, str) and '/' not in task and (base / f'{task}.md').is_file()
+    path = base / f'{task}.md' if isinstance(task, str) and '/' not in task else None
+    return path if path and path.is_file() else None
+
+
+# The task file is the single source of a mission's plan, state and decisions: the page and the hub only
+# show it. Same reading as `omega resume` (rust/src/bin/optimize.rs): a `Key: value` line (optionally a
+# bullet or bold) inside the "## State" / "## État" section (up to the next level-1 or level-2 heading), the
+# last one wins; without that section (older tasks) no current state is inferred from the history.
+# Bullets under a "Decisions" heading; checkboxes under a "Plan" heading.
+TASK_KEYS = {'status': 'status', 'statut': 'status', 'state': 'status', 'état': 'status',
+             'last verified': 'verified', 'dernier résultat vérifié': 'verified',
+             'next action': 'next', 'prochaine action': 'next',
+             'blocker': 'blocker', 'blockers': 'blocker', 'blocage': 'blocker'}
+NO_BLOCKER = {'', 'none', 'aucun', 'aucune', '-', '—', 'n/a', 'néant'}
+PLAN_MARKS = {'x': 'fait', 'X': 'fait', ' ': 'à faire', '~': 'en cours', '!': 'bloqué'}
+
+
+def bullet(line):
+    line = line.strip()
+    return line[2:].strip() if line[:2] in ('- ', '* ') else None
+
+
+def task_state(state):
+    """Plan, current state and decisions read from the task file, or None without one."""
+    path = task_file(state, 'active') or task_file(state, 'completed')
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path else None
+    except OSError:
+        return None
+    if lines is None:
+        return None
+    found = {'path': str(path), 'decisions': [], 'plan': []}
+    section, in_state = '', False
+    for line in lines:
+        if line.lstrip().startswith('#'):
+            section = line.strip().lstrip('#').strip().lower()
+            if len(line.strip()) - len(line.strip().lstrip('#')) <= 2:
+                in_state = section in ('state', 'état')
+            continue
+        item = bullet(line)
+        if item and section.startswith(('decision', 'décision')):
+            found['decisions'].append(item)
+        elif item and section.startswith('plan') and re.match(r'\[[ xX~!]\] ', item):
+            found['plan'].append({'step': item[4:].strip(), 'status': PLAN_MARKS[item[1]]})
+        key, sep, value = (item or line.strip()).partition(':')
+        name = TASK_KEYS.get(key.strip().strip('*').strip().lower()) if sep and in_state else None
+        if name:
+            found[name] = value.strip().lstrip('*').strip()
+    if found.get('blocker', '').rstrip('.').lower() in NO_BLOCKER:
+        found.pop('blocker', None)
+    return found
+
+
+def view(state):
+    """What the page and the hub show: the task's plan replaces the page steps; nothing is written back."""
+    task = task_state(state)
+    shown = {**state, '_task': task, **({'steps': task['plan']} if task and task['plan'] else {})}
+    if task_file(state, 'completed') is not None:
+        shown.pop('ask', None)  # a closed task waits for nobody, whatever question state.json still holds
+    return shown
 
 
 def task_active(state):
-    return task_file(state, 'active')
+    return task_file(state, 'active') is not None
 
 
 def to_close(state, mtime):
@@ -616,6 +699,7 @@ def hub_line(cls, name, content, extra=''):
 
 
 def hub_card(state_path, state):
+    state = view(state)
     root = pathlib.Path(state_path).parent
     steps, level, mtime = state['steps'], rank(state), int(os.path.getmtime(state_path))
     done = all_done(steps)
@@ -639,7 +723,14 @@ def hub_card(state_path, state):
         lines = [hub_line('cur', 'todo', f'À venir : étape {i} · {text(step["step"])}')]
     else:
         lines = [hub_line('cur', 'todo', 'Aucune étape définie')]
-    if state.get('log'):
+    task = state['_task'] or {}
+    if task.get('next'):
+        lines.append(hub_line('line', 'run', f'Prochaine action : {text(task["next"])}'))
+    if task.get('blocker'):
+        lines.append(hub_line('line', 'bad', f'Blocage : {text(task["blocker"])}'))
+    if task.get('decisions'):
+        lines.append(hub_line('line', 'log', f'Décision : {text(task["decisions"][-1])}'))
+    elif state.get('log'):
         last = state['log'][-1]
         lines.append(hub_line('line', 'log', f'{short_date(last["date"])} — {text(last["text"])}'))
     if state.get('warning'):
@@ -910,6 +1001,9 @@ def stamp():
 def apply_updates(state, args, root):
     """Apply the update flags to state; return a short description of each change."""
     changes = []
+    task = task_state(state)
+    if (args.step or args.add_step) and task and task['plan']:
+        raise ValueError(f'the plan lives in {task["path"]} (## Plan checkboxes): edit it there, then render')
     for label in args.add_step:
         state['steps'].append({'step': label, 'status': 'à faire'})
         changes.append(f'étape {len(state["steps"])} « {label} » ajoutée')
@@ -1014,7 +1108,14 @@ def task_of(path):
 
 
 def show(state):
+    state = view(state)
     print(f'task: {state.get("task", "?")} · agent: {state.get("agent", "?")}')
+    task = state['_task'] or {}
+    for key in ('status', 'verified', 'next', 'blocker'):
+        if task.get(key):
+            print(f'{key}: {task[key]}')
+    if task.get('decisions'):
+        print(f'decision: {task["decisions"][-1]}')
     for i, s in enumerate(state['steps'], 1):
         print(f'{i}. [{s["status"]}] {s["step"]}' + (f' — {s["note"]}' if s.get('note') else ''))
     for a in asks(state):
