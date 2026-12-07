@@ -147,6 +147,20 @@ class OptimizeTest(unittest.TestCase):
         self.assertLessEqual(len(done.stdout.encode()), 8000)
         self.assertTrue(json.loads(done.stdout)['truncated'])
 
+    def test_resume_keeps_most_content_with_long_multibyte_state(self):
+        tasks = self.home / '.agents/tasks/active'
+        tasks.mkdir(parents=True)
+        wide = '状' * 500
+        state = ''.join(f'{key}: {wide}\n' for key in ('Status', 'Last verified', 'Next action', 'Blocker'))
+        decisions = ''.join(f'- {wide}\n' for _ in range(3))
+        (tasks / 'wide.md').write_text('# wide\n## State\n' + state + '## Decisions\n' + decisions + 'x' * 8000)
+        done = self.run_command('resume', 'wide')
+        result = json.loads(done.stdout)
+        self.assertLessEqual(len(done.stdout.encode()), 7601)
+        self.assertTrue(result['truncated'])
+        self.assertLessEqual(len(result['current']['status'].encode()), 400)
+        self.assertGreater(len(result['content'].encode()), 3000)
+
     def test_resume_current_survives_truncated_content(self):
         tasks = self.home / '.agents/tasks/active'
         tasks.mkdir(parents=True)

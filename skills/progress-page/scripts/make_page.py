@@ -302,7 +302,7 @@ aside details{margin-top:14px} aside details .journal{margin-top:14px}
 .tl{position:relative;height:10px;border-radius:4px;background:var(--todo-tint);overflow:hidden}
 .tl i{position:absolute;top:0;bottom:0;min-width:1px} .tl .work{background:var(--run-fill)} .tl .wait{background:var(--accent)}
 .tl .idle{background:var(--todo);opacity:.3} .tl .error{background:var(--bad-fill)}
-.agent.off .nm,.agent.off .tl{opacity:.55}
+.agent.off .nm,.agent.off .tl{opacity:.55} .who.off{opacity:.55} .who .i{margin-right:4px}
 .tlaxis{display:flex;justify-content:space-between;font-size:11px;color:var(--text-3);grid-column:3}
 @media (max-width:720px){.agent{grid-template-columns:minmax(0,1fr) auto} .tl,.tlaxis{grid-column:1/-1}}
 """
@@ -608,11 +608,11 @@ def rank(state):
     steps = state['steps']
     if asks(state):
         return 0
+    # Closing the task (active/ → completed/) is what finishes a mission, whatever its steps say.
+    if task_file(state, 'completed') is not None and not task_active(state):
+        return 3
     if any(s['status'] == 'bloqué' for s in steps) or (state.get('_task') or {}).get('blocker'):
         return 1
-    # Closing the task (active/ → completed/) is what finishes a mission, whatever its steps say.
-    if task_file(state, 'completed') is not None:
-        return 3
     # A finished page whose task file is still active was resumed: in progress until new steps say otherwise.
     return 3 if all_done(steps) and not task_active(state) else 2
 
@@ -648,7 +648,8 @@ def task_state(state):
     """Plan, current state and decisions read from the task file, or None without one."""
     path = task_file(state, 'active') or task_file(state, 'completed')
     try:
-        lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path else None
+        # split('\n') like Rust's lines(): splitlines() would also break on \x0b, \x0c, U+2028...
+        lines = path.read_text(encoding='utf-8', errors='replace').split('\n') if path else None
     except OSError:
         return None
     if lines is None:
@@ -679,7 +680,7 @@ def view(state):
     """What the page and the hub show: the task's plan replaces the page steps; nothing is written back."""
     task = task_state(state)
     shown = {**state, '_task': task, **({'steps': task['plan']} if task and task['plan'] else {})}
-    if task_file(state, 'completed') is not None:
+    if task_file(state, 'completed') is not None and not task_active(state):
         shown.pop('ask', None)  # a closed task waits for nobody, whatever question state.json still holds
     return shown
 
@@ -698,7 +699,19 @@ def hub_line(cls, name, content, extra=''):
     return f'<p class="{cls}">{icon(name)}<span class="tx">{content}</span>{extra}</p>'
 
 
-def hub_card(state_path, state):
+def short_name(agent):
+    """The session's own name: "branch — Name" and "Name" designate the same agent."""
+    return agent.rsplit(' — ', 1)[-1]
+
+
+def presence(agent, rows):
+    """Card suffix telling whether the agent in charge still runs: its state, or "hors ligne" if unseen for 24 h."""
+    row = rows.get(short_name(agent))
+    cls, label = AGENT_STATES[row['state']] if row else ('off', 'hors ligne')
+    return f'<span class="who {cls}">{icon(cls) if row else ""}{text(agent)} · {label}</span>'
+
+
+def hub_card(state_path, state, rows):
     state = view(state)
     root = pathlib.Path(state_path).parent
     steps, level, mtime = state['steps'], rank(state), int(os.path.getmtime(state_path))
@@ -745,7 +758,7 @@ def hub_card(state_path, state):
              'alt="" loading="lazy"></a>'
              if images else f'<span class="thumb">{icon("img")}</span>')
     bar, count = progress(steps)
-    agent = f'<span class="who">{text(state["agent"])}</span>' if state.get('agent') else ''
+    agent = presence(state['agent'], rows) if isinstance(state.get('agent'), str) else ''
     card = (f'<article class="task r{level}" data-t="{mtime}" '
             f'data-open="{int(level == 2)}">{thumb}<div class="body">'
             f'<h3><a href="{page}">{text(state["title"])}</a><span class="new">nouveau</span></h3>'
@@ -895,10 +908,8 @@ def agent_rows(now):
                                                 -r['last']))
 
 
-def agents_section(missions, now=None):
-    """Hub block: every agent seen in the last 24 h. `missions` maps an agent name to (title, link) pairs."""
-    now = now or time.time()
-    rows = agent_rows(now)
+def agents_section(missions, now, rows):
+    """Hub block: every agent seen in the last 24 h. `missions` maps a short agent name to (title, link) pairs."""
     if not rows:
         return ''
     items = []
@@ -907,8 +918,7 @@ def agents_section(missions, now=None):
         bars = ''.join(f'<i class="{s}" style="left:{max(a - now + DAY, 0) / DAY * 100:.2f}%;'
                        f'width:{(min(b, now) - max(a, now - DAY)) / DAY * 100:.2f}%"></i>'
                        for s, a, b in row['segments'] if b > a)
-        short = row['name'].rsplit(' — ', 1)[-1]
-        linked = missions.get(short, [])
+        linked = missions.get(short_name(row['name']), [])
         mission = ('<span class="ms">' + ' · '.join(f'<a href="{href}">{text(title)}</a>' for title, href in linked)
                    + '</span>') if linked else ''
         items.append(f'<li class="agent{"" if row["live"] else " off"}"><span class="nm" title="{html.escape(row["name"], quote=True)}">'
@@ -947,10 +957,12 @@ def update_hub(add=None, forget=None):
             since = {}
         since = {p: since.get(p, now) for p in paths if not os.path.exists(p)}
         cards, kept, missions = [], [], {}
+        rows = agent_rows(now)
+        present = {short_name(r['name']): r for r in reversed(rows)}  # rows are live first: the live one wins
         for p in paths:
             try:
                 state = load(p)
-                card = hub_card(p, state)
+                card = hub_card(p, state, present)
             except Exception as error:  # noqa: BLE001 - one broken page must not hide the others
                 state = {}
                 if now - since.get(p, now) > MISSING_KEPT:
@@ -962,7 +974,7 @@ def update_hub(add=None, forget=None):
             cards.append(card)
             kept.append(p)
             if card[0] != 3 and isinstance(state.get('agent'), str):
-                missions.setdefault(state['agent'], []).append((state['title'], rel(pathlib.Path(p).parent / 'index.html', hub)))
+                missions.setdefault(short_name(state['agent']), []).append((state['title'], rel(pathlib.Path(p).parent / 'index.html', hub)))
         paths = kept
         write_atomic(str(registry), json.dumps(paths, indent=1) + '\n')
         write_atomic(str(missed), json.dumps({p: t for p, t in since.items() if p in paths}) + '\n')
@@ -988,7 +1000,7 @@ def update_hub(add=None, forget=None):
         if not any(counts[:3]):
             groups.insert(0, '<p class="empty group">Aucune tâche en cours.</p>')
         body = (f'<div class="head"><h1>Missions</h1><div class="stats">{"".join(chips)}</div></div>{lead}'
-                + agents_section(missions) + ''.join(groups))
+                + agents_section(missions, now, rows) + ''.join(groups))
         title = (f'({waiting}) ' if waiting else '') + 'Suivi des tâches'
         write_atomic(str(hub / 'index.html'), document(title, body, HUB_REFRESH, hub, background=True))
     return hub / 'index.html', paths
@@ -1001,7 +1013,7 @@ def stamp():
 def apply_updates(state, args, root):
     """Apply the update flags to state; return a short description of each change."""
     changes = []
-    task = task_state(state)
+    task = task_state({**state, 'task': args.task or state.get('task')})  # the plan of the task this update links
     if (args.step or args.add_step) and task and task['plan']:
         raise ValueError(f'the plan lives in {task["path"]} (## Plan checkboxes): edit it there, then render')
     for label in args.add_step:

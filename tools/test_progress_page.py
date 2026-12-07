@@ -5,6 +5,7 @@ import re
 import os
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -433,9 +434,9 @@ def script(tmp_path, *args, stdin=None):
 def test_closed_task_finishes_and_forgotten_closure_is_flagged(tmp_path):
     for d in ('active', 'completed'):
         (tmp_path / 'tasks' / d).mkdir(parents=True)
-    (tmp_path / 'tasks/completed/closed.md').write_text('#')
+    (tmp_path / 'tasks/completed/closed.md').write_text('# closed\n## State\nBlocker: GPU taken\n')
     (tmp_path / 'tasks/active/open.md').write_text('#')
-    closed = make(tmp_path, 'a', {'title': 'Close', 'task': 'closed', 'steps': [{'step': 'a', 'status': 'en cours'}]})
+    closed = make(tmp_path, 'a', {'title': 'Close', 'task': 'closed', 'steps': [{'step': 'a', 'status': 'bloqué'}]})
     forgot = make(tmp_path, 'b', {'title': 'Oubli', 'task': 'open', 'steps': [{'step': 'a', 'status': 'fait'}]},
                   age=2 * 86400)
     assert script(tmp_path, closed).returncode == 0 and script(tmp_path, forgot).returncode == 0
@@ -498,6 +499,10 @@ def test_activity_hook_logs_events_and_hub_shows_agents(tmp_path):
     assert 'main — Aube' in agents and 'attend ta réponse' in agents and 'Mission A' in agents
     assert 'perdue' in agents  # the dead session ended without SessionEnd
     assert hub.index('main — Aube') < hub.index('dead'[:8])
+    assert 'Aube · attend ta réponse</span>' in hub  # the card says whether its agent still runs
+    make(tmp_path, 'q', {'title': 'Mission B', 'agent': 'feat/x — Omer', 'steps': [{'step': 'a', 'status': 'en cours'}]})
+    assert script(tmp_path, str(tmp_path / 'q/state.json')).returncode == 0
+    assert 'class="who off">feat/x — Omer · hors ligne' in (tmp_path / 'hub/index.html').read_text()
     bad = script(tmp_path, '--activity', stdin='not json')
     assert bad.returncode == 0 and bad.stdout == bad.stderr == ''
 
@@ -678,3 +683,27 @@ def test_real_blocker_in_the_etat_section_blocks(tmp_path):
     hub, resume = blocker_case(tmp_path, '# swarm\n## État\nStatut: en pause\n### Détail\nBlocage: GPU pris par Cleo\n')
     assert '<article class="task r1"' in hub and 'Blocage : GPU pris par Cleo' in hub
     assert resume['current'] == {'status': 'en pause', 'blocker': 'GPU pris par Cleo'}
+
+
+def test_card_shows_the_live_session_of_an_agent_seen_twice(tmp_path):
+    (tmp_path / 'sessions').mkdir()
+    (tmp_path / 'sessions/1.json').write_text(json.dumps(
+        {'pid': os.getpid(), 'sessionId': 'live', 'name': 'feat/x — Aube', 'status': 'idle', 'statusUpdatedAt': 0}))
+    (tmp_path / 'activity').mkdir()
+    now = int(time.time() * 1000)
+    (tmp_path / 'activity' / f'{time.strftime("%Y-%m-%d")}.jsonl').write_text(
+        json.dumps({'t': now - 1000, 'sid': 'dead', 'ev': 'SessionStart', 'name': 'main — Aube'}) + '\n'
+        + json.dumps({'t': now - 500, 'sid': 'live', 'ev': 'Stop'}) + '\n')
+    page = make(tmp_path, 'p', {'title': 'M', 'agent': 'Aube', 'steps': [{'step': 'a', 'status': 'en cours'}]})
+    assert script(tmp_path, page).returncode == 0
+    hub = (tmp_path / 'hub/index.html').read_text()
+    assert 'Aube · à son invite</span>' in hub and 'Aube · perdue' not in hub
+
+
+def test_new_task_without_plan_takes_steps_even_if_the_old_one_had_a_plan(tmp_path):
+    (tmp_path / 'tasks/active').mkdir(parents=True)
+    (tmp_path / 'tasks/active/old.md').write_text('# old\n## Plan\n- [ ] a\n')
+    (tmp_path / 'tasks/active/new.md').write_text('# new\n')
+    page = make(tmp_path, 'p', {'title': 'T', 'task': 'old', 'steps': []})
+    assert script(tmp_path, page, '--add-step', 'x').returncode == 1
+    assert script(tmp_path, page, '--task', 'new', '--add-step', 'x').returncode == 0

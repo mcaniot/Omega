@@ -604,9 +604,12 @@ fn is_task_slug(slug: &str) -> bool {
 /// (skills/progress-page/scripts/make_page.py `task_state`): a `Key: value` line, optionally a bullet or
 /// bold, inside the "## State" / "## État" section (up to the next level-1 or level-2 heading), the last one
 /// wins; without that section the history gives no current state. Bullets under a "Decisions" heading.
-/// Each value is cut to 400 characters.
+/// Each value is cut to 400 bytes (the response budget is in bytes), on a character boundary.
 fn task_state(text: &str) -> Value {
-    let cut = |s: &str| s.chars().take(400).collect::<String>();
+    let cut = |s: &str| {
+        let mut used = 0;
+        s.chars().take_while(|c| { used += c.len_utf8(); used <= 400 }).collect::<String>()
+    };
     let (mut fields, mut decisions, mut section) = (serde_json::Map::new(), Vec::new(), String::new());
     let mut in_state = false;
     for line in text.lines() {
@@ -718,7 +721,8 @@ fn resume(args: Vec<String>) -> Result<(), String> {
                 break;
             }
             if bytes.is_empty() { return Err("Task path exceeds response budget".into()); }
-            bytes.truncate(bytes.len() / 2);
+            // Drop only the excess (at least 64 bytes): state and decisions must not halve the content.
+            bytes.truncate(bytes.len().saturating_sub((result.len() - 7600).max(64)));
             truncated = true;
         }
         return Ok(());
