@@ -8,6 +8,12 @@ release is the annotated Git tag `vX.Y.Z` (see [Release](docs/development.md#rel
 
 ### Added
 
+- Mission contracts ([Commands](docs/commands.md#ω-contract-and-ω-gate)): `<task>.contract.json` holds the
+  milestones as command + threshold, the invariant files, seeds, budget and stop conditions.
+  `Ω-contract check|seal|unseal` validates and freezes it (the shell guard asks for approval on `seal` and
+  `unseal`); `Ω-gate` runs a milestone only when the contract and every invariant still match the seal,
+  refuses a stale result file and records `pass`, `fail` or `blocked` in `~/.agents/state/gates/`. A
+  `PreToolUse` hook denies Edit and Write on sealed files.
 - The task file is the single source of a mission's state: `## Contract`, `## State` (`Status:`,
   `Last verified:`, `Next action:`, `Blocker:`), optional `## Plan` checkboxes and `## Decisions`.
   `Ω-resume` returns them as `current` and `decisions`; the progress page and the hub show them

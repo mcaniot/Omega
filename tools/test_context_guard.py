@@ -298,7 +298,10 @@ class ContextSettingsTest(unittest.TestCase):
         shell = {'matcher': 'Bash', 'hooks': [{
             'type': 'command', 'command': f'{self.installer.BINARIES["shell_guard"]} --allow-clean',
             'timeout': 5, 'onFailure': 'block'}]}
-        self.assertEqual(cleaned['hooks']['PreToolUse'], [self.original['hooks']['PreToolUse'][0], guard[0], shell])
+        frozen = {'matcher': 'Edit|Write|MultiEdit|NotebookEdit', 'hooks': [{
+            'type': 'command', 'command': f'{self.installer.BINARIES["contract"]} --hook', 'timeout': 5}]}
+        self.assertEqual(cleaned['hooks']['PreToolUse'],
+                         [self.original['hooks']['PreToolUse'][0], guard[0], shell, frozen])
         self.assertNotIn('OMEGA_CONTEXT_HARD', cleaned['env'])
         self.assertEqual(list(self.installer.write_context_settings(True)), [])
 

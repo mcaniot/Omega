@@ -5,6 +5,7 @@ What each omega hook does, when it runs and what happens if it fails.
 | Hook | Runs on | Effect | If the hook fails |
 | --- | --- | --- | --- |
 | [`shell_guard`](#shell_guard) | Bash calls (Claude, Codex, Vibe) | Wraps or denies shell commands | The command is **blocked** |
+| [`contract --hook`](commands.md#ω-contract-and-ω-gate) | Edit, Write, MultiEdit, NotebookEdit (Claude) | Denies writes to a sealed contract, its invariants and the seal and gate records | The call goes through (`Ω-gate` re-checks the hashes) |
 | [`context_guard`](#context_guard) | Read, Edit/Write, session start, compaction (Claude) | Bounds large reads, refuses re-reads | The call goes through |
 | [`context_budget`](#context_budget) | Every tool call, prompt, compaction (Claude) | Checkpoint reminder, compaction instructions | The call goes through |
 | `session_name` | Session start, prompt (Claude) | Names the session | The call goes through |
@@ -17,6 +18,7 @@ What each omega hook does, when it runs and what happens if it fails.
   or chaining) is denied with its fix instead of being nested in another wrapper; the `omega` CLI
   is a plain command and is rewritten.
 - File removal commands are denied, with a hint to use `trash-put`.
+- `Ω-contract seal` and `unseal` ask for approval: sealing a mission contract is the user's signature.
 - `pkill -f PATTERN` is denied unless the pattern cannot match its own command line (`[n]ame`,
   `^anchor`): it would kill the calling shell and the wrapper, leaving no result.
 - It carries `onFailure: block`: a crash or timeout blocks the command instead of letting it

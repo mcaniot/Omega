@@ -75,10 +75,12 @@ fn ask_patterns() -> Vec<String> {
         // Nested `Ω-prune --apply` / `NATIVE prune --apply` (any `--a…` prefix); also matches a
         // hypothetical `git prune --apply`, which does not exist.
         format!(r#"\bprune['"]?\s+{ARGS}--a(?:p(?:p(?:ly?)?)?)?(?:[\s='"]|$)"#),
+        // Sealing or unsealing a mission contract is the user's signature, not the agent's.
+        r#"\bcontract['"]?\s+(?:un)?seal\b"#.to_string(),
     ]
 }
 
-const ASK_LABELS: [&str; 9] = [
+const ASK_LABELS: [&str; 10] = [
     "sensitive credential access",
     "git history or remote change",
     "git destructive change",
@@ -88,6 +90,7 @@ const ASK_LABELS: [&str; 9] = [
     "possible robot actuation",
     "possible secret exposure",
     "evidence deletion",
+    "contract seal change",
 ];
 
 /// Python 3.12's non-ASCII `\w` (`str.isalnum()`): letters and numbers assigned as of Unicode 15.0

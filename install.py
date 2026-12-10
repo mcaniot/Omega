@@ -51,6 +51,7 @@ BINARIES = {
     'context_guard': AGENTS / 'tools/context_guard',
     'context_budget': AGENTS / 'tools/context_budget',
     'optimize': AGENTS / 'tools/optimize',
+    'contract': AGENTS / 'tools/contract',
     'session_name': CLAUDE / 'hooks/session_name',
 }
 # Hook scripts run from the linked skills (not built): name -> path.
@@ -63,6 +64,8 @@ HOOK_COMMANDS = {**BINARIES, **HOOK_SCRIPTS}
 # blocks the call (`onFailure`, Claude Code >= 2.1.295); context hooks stay fail-open.
 GUARD_HOOKS = (
     ('PreToolUse', 'Bash', 'shell_guard', ' --allow-clean', {'timeout': 5, 'onFailure': 'block'}),
+    # Early refusal of writes to a sealed contract and its invariants; fail-open, since Ω-gate re-checks the hashes.
+    ('PreToolUse', 'Edit|Write|MultiEdit|NotebookEdit', 'contract', ' --hook', {'timeout': 5}),
     ('SessionStart', None, 'session_name', '', {'timeout': 5}),
     ('UserPromptSubmit', None, 'session_name', '', {'timeout': 5}),
     ('UserPromptSubmit', None, 'progress_answered', ' --answered', {'timeout': 5}),
@@ -114,6 +117,10 @@ COMMANDS = {
     'Ω-optimize': BINARIES['optimize'],
     'omega-resume': BINARIES['optimize'],
     'Ω-resume': BINARIES['optimize'],
+    'omega-contract': BINARIES['contract'],
+    'Ω-contract': BINARIES['contract'],
+    'omega-gate': BINARIES['contract'],
+    'Ω-gate': BINARIES['contract'],
     'omega-run': BINARIES['run'],
     'omega-inspect': BINARIES['run'],
     'omega-prune': BINARIES['run'],

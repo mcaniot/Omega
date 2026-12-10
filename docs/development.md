@@ -33,6 +33,7 @@ overrides at the absolute path of `rust/target/release/<name>` (tests change dir
 | `tools/test_context_guard.py` | `rust/target/release/context_guard` (`OMEGA_CONTEXT_GUARD_BINARY`) |
 | `tools/test_context_budget.py` | `rust/target/release/context_budget` (`OMEGA_CONTEXT_BUDGET_BINARY`) |
 | `tools/test_optimize.py`, `tools/test_version.py` | `rust/target/release/optimize` (`OMEGA_OPTIMIZE_BINARY`) |
+| `tools/test_contract.py` | `rust/target/release/contract` (`OMEGA_CONTRACT_BINARY`) |
 | `tools/test_omega_commands.py` | release `run` and `shell_guard`: command prefixes, installer links, dispatch, guard policy |
 | `tools/test_response_settings.py` | installer only: response settings, conflicts, idempotence, config symlinks |
 

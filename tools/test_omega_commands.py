@@ -74,6 +74,10 @@ class OmegaCommandsTest(unittest.TestCase):
             (['omega-resume'], None),
             (['omega-resume', 'task'], None),
             (['omega', 'resume'], None),
+            (['omega-run', '--', 'omega-contract', 'check', 'task'], None),
+            (['omega-run', '--', 'omega-gate', 'task', 'G1'], None),
+            (['omega-run', '--', 'omega-contract', 'seal', 'task'], 'ask'),
+            (['omega-run', '--shell', "'Ω-contract' unseal task"], 'ask'),
         ]:
             with self.subTest(argv=argv):
                 self.assertEqual(self.decision(*argv), expected)
